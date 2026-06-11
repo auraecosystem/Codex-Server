@@ -3,6 +3,7 @@
  */
 
 import type { ZodType } from 'zod';
+import * as zod from 'zod';
 
 /**
  * Tool definition with Zod schema for parameters
@@ -24,11 +25,32 @@ export interface Tool {
   execute: (params: unknown) => Promise<unknown>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function tryNativeZodToJsonSchema(schema: ZodType<unknown>): Record<string, unknown> | undefined {
+  const converter = (zod as { toJSONSchema?: (schema: ZodType<unknown>) => unknown })
+    .toJSONSchema;
+
+  if (typeof converter !== 'function') return undefined;
+
+  try {
+    const jsonSchema = converter(schema);
+    return isRecord(jsonSchema) ? jsonSchema : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Convert Zod schema to JSON Schema
  */
 function zodToJsonSchema(schema: ZodType<unknown>): Record<string, unknown> {
-  // Use Zod's built-in JSON schema conversion if available (zod v3.23+)
+  const nativeSchema = tryNativeZodToJsonSchema(schema);
+  if (nativeSchema) return nativeSchema;
+
+  // Fallback for Zod versions without a native JSON Schema converter.
   if ('_def' in schema && schema._def) {
     const def = schema._def as unknown as Record<string, unknown>;
 
