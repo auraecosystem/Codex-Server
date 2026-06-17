@@ -18,7 +18,7 @@ import type {
   McpToolCall,
   WebSearch,
 } from '../protocol/index.js';
-import { StreamEmitter } from './stream-emitter.js';
+import { StreamEmitter, type TokenUsageBreakdown } from './stream-emitter.js';
 import { ToolTracker, resolveToolName, buildToolResultPayload, isToolItem } from './tool-tracker.js';
 
 type ToolItem = CommandExecution | FileChange | McpToolCall | WebSearch;
@@ -199,6 +199,21 @@ export class NotificationRouter {
         const p = params as FileChangeRequestApprovalNotification['params'];
         if (!sameThread(p.threadId, threadId) || !sameTurn(p.turnId, turnId)) return;
         this.emitter.emitApprovalRequest(p.itemId);
+      })
+    );
+
+    // Token usage handler — codex reports token counts here, not on turn/completed
+    this.unsubscribers.push(
+      this.client.onNotification('thread/tokenUsage/updated', (params) => {
+        this.emitter.emitRaw('thread/tokenUsage/updated', params);
+        const p = params as {
+          threadId: string;
+          turnId: string;
+          tokenUsage?: { last?: TokenUsageBreakdown; total?: TokenUsageBreakdown };
+        };
+        if (!sameThread(p.threadId, threadId) || !sameTurn(p.turnId, turnId)) return;
+        const usage = p.tokenUsage?.last ?? p.tokenUsage?.total;
+        if (usage) this.emitter.setTokenUsage(usage);
       })
     );
 

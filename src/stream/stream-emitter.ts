@@ -30,10 +30,23 @@ export interface ToolExecutionStats {
 }
 
 /**
+ * Per-turn token usage breakdown reported by the `thread/tokenUsage/updated`
+ * notification. Codex app-server DOES report token counts via this notification,
+ * even though the `turn/completed` payload does not carry them.
+ */
+export interface TokenUsageBreakdown {
+  totalTokens?: number;
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningOutputTokens?: number;
+}
+
+/**
  * Raw usage metadata from Codex app-server (JSON-serializable)
  *
- * Note: Codex app-server does not currently provide token counts.
- * This metadata includes what IS available from the protocol.
+ * Token counts (when available) are captured from the
+ * `thread/tokenUsage/updated` notification and exposed via `tokenUsage`.
  *
  * Access via `usage.raw` and cast to `CodexUsageMetadata`:
  * ```typescript
@@ -55,13 +68,36 @@ export interface CodexUsageMetadata {
   hasReasoning: boolean;
   /** ISO timestamp when the turn completed */
   completedAt: string;
+  /** Latest per-turn token usage breakdown, when reported by app-server */
+  tokenUsage?: TokenUsageBreakdown;
 }
 
 export function createUsage(metadata?: CodexUsageMetadata): LanguageModelV3Usage {
   const raw = metadata ? (JSON.parse(JSON.stringify(metadata)) as JSONObject) : undefined;
+  const b = metadata?.tokenUsage;
+  if (!b) {
+    return {
+      inputTokens: { total: 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+      outputTokens: { total: 0, text: undefined, reasoning: undefined },
+      raw,
+    };
+  }
+  const inTotal = b.inputTokens;
+  const cacheRead = b.cachedInputTokens;
+  const outTotal = b.outputTokens;
+  const reasoning = b.reasoningOutputTokens;
   return {
-    inputTokens: { total: 0, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
-    outputTokens: { total: 0, text: undefined, reasoning: undefined },
+    inputTokens: {
+      total: inTotal ?? 0,
+      noCache: inTotal != null && cacheRead != null ? inTotal - cacheRead : undefined,
+      cacheRead,
+      cacheWrite: undefined,
+    },
+    outputTokens: {
+      total: outTotal ?? 0,
+      text: outTotal != null && reasoning != null ? outTotal - reasoning : undefined,
+      reasoning,
+    },
     raw,
   };
 }
@@ -99,6 +135,9 @@ export class StreamEmitter {
   private textStarted = false;
   private reasoningStarted = false;
 
+  /** Latest per-turn token usage captured from `thread/tokenUsage/updated`. */
+  private latestTokenUsage?: TokenUsageBreakdown;
+
   // Tool execution tracking
   private toolStats: ToolExecutionStats = {
     totalCalls: 0,
@@ -133,6 +172,11 @@ export class StreamEmitter {
     if (durationMs !== undefined && durationMs > 0) {
       this.toolStats.totalDurationMs += durationMs;
     }
+  }
+
+  /** Record the latest per-turn token usage (from `thread/tokenUsage/updated`). */
+  setTokenUsage(usage: TokenUsageBreakdown): void {
+    this.latestTokenUsage = usage;
   }
 
   emitStreamStart(warnings: SharedV3Warning[]): void {
@@ -247,6 +291,7 @@ export class StreamEmitter {
       toolStats: this.toolStats,
       hasReasoning: this.reasoningStarted,
       completedAt: new Date().toISOString(),
+      tokenUsage: this.latestTokenUsage,
     };
 
     this.controller.enqueue({
